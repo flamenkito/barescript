@@ -2,14 +2,49 @@ import { useState, useEffect } from 'preact/hooks';
 import { getAllScripts, deleteScript, saveScript, generateId } from '@/utils/storage';
 import { ScriptEditor } from '@/components/ScriptEditor';
 import type { UserScript } from '@/types/userscript';
+import {
+  checkUserScriptsAccess,
+  INJECTION_ERROR_PREFIX,
+  type InjectionError,
+} from '@/utils/injection';
 
 export function Dashboard() {
   const [scripts, setScripts] = useState<UserScript[]>([]);
   const [editingScript, setEditingScript] = useState<UserScript | null>(null);
+  const [accessError, setAccessError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [injectionErrors, setInjectionErrors] = useState<InjectionError[]>([]);
 
   useEffect(() => {
-    loadScripts();
+    const reportError = (error: unknown) => {
+      setLoadError(`Failed to load dashboard data: ${String(error)}`);
+    };
+    loadScripts().catch(reportError);
+    loadDiagnostics().catch(reportError);
+    const onChange = () => {
+      loadDiagnostics().catch(reportError);
+    };
+    chrome.storage.onChanged.addListener(onChange);
+    window.addEventListener('focus', onChange);
+    return () => {
+      chrome.storage.onChanged.removeListener(onChange);
+      window.removeEventListener('focus', onChange);
+    };
   }, []);
+
+  async function loadDiagnostics() {
+    try {
+      await checkUserScriptsAccess();
+      setAccessError('');
+    } catch (error) {
+      setAccessError(String(error));
+    }
+    const stored = await chrome.storage.local.get(null);
+    setInjectionErrors(Object.entries(stored)
+      .filter(([key]) => key.startsWith(INJECTION_ERROR_PREFIX))
+      .map(([, value]) => value as InjectionError)
+      .sort((a, b) => b.timestamp - a.timestamp));
+  }
 
   async function loadScripts() {
     const all = await getAllScripts();
@@ -102,6 +137,14 @@ export default {
           BareScript
         </div>
       </header>
+
+      {loadError && <p role="alert">{loadError}</p>}
+      {accessError && <p role="alert">{accessError}</p>}
+      {injectionErrors.filter((error) => scripts.some((script) => script.id === error.scriptId)).map((error) => (
+        <p role="alert" key={error.scriptId}>
+          <strong>{error.scriptName}: </strong>{error.message}
+        </p>
+      ))}
 
       <div class="scripts-header">
         <h2 class="scripts-title">Scripts & Libraries</h2>

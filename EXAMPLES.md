@@ -10,60 +10,130 @@ Create a reusable library with common DOM helpers.
 // @type        library
 // ==/BareScript==
 
+const toCssProperty = (property) => {
+  if (property.startsWith('--') || property.includes('-')) return property;
+  return property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+};
+
+const each = (selector, callback, root = document) => {
+  root.querySelectorAll(selector).forEach(callback);
+};
+
 const parent = (level, callback) => {
-  return (el) => {
-    let n = level | 0;
-    if (n < 0) n = 0;
+  return (element) => {
+    let current = element;
+    let remaining = Math.max(0, level | 0);
 
-    while (n-- > 0 && el) el = el.parentElement;
-    callback(el);
+    while (remaining-- > 0 && current) current = current.parentElement;
+    if (current) return callback(current);
   };
 };
 
-const style = (value) => {
-  return (el) => {
-    if (el) Object.assign(el.style, value);
-  };
-};
+const style = (values) => {
+  return (element) => {
+    if (!element) return;
 
-const hide = style({ display: 'none' });
-const blur = style({ filter: 'blur(5px)' });
-const unblur = style({ filter: 'none' });
+    Object.entries(values).forEach(([property, value]) => {
+      const cssProperty = toCssProperty(property);
 
-const run = (callback) => {
-  let i = 0;
+      if (value === null || value === undefined) {
+        if (element.style.getPropertyValue(cssProperty)) {
+          element.style.removeProperty(cssProperty);
+        }
+        return;
+      }
 
-  const handler = setInterval(() => {
-    const res = callback();
-
-    i += 1;
-    if (i >= 100 || res === true) clearInterval(handler);
-  }, 100);
-
-  return () => clearInterval(handler); // optional manual cancel
-};
-
-const waitIdle = ({ quietMs = 300, timeout = 10000 } = {}) => {
-  return new Promise((resolve, reject) => {
-    let timer = null;
-    const done = () => { cleanup(); resolve(); };
-    const fail = () => { cleanup(); reject(new Error("Timeout waiting for DOM idle")); };
-    const obs = new MutationObserver(() => {
-      clearTimeout(timer);
-      timer = setTimeout(done, quietMs);
+      const nextValue = String(value);
+      if (element.style.getPropertyValue(cssProperty) !== nextValue) {
+        element.style.setProperty(cssProperty, nextValue);
+      }
     });
+  };
+};
+
+const hide = (element) => {
+  if (!element) return;
+
+  const display = element.style.getPropertyValue('display');
+  const priority = element.style.getPropertyPriority('display');
+  if (display === 'none' && priority === 'important') return;
+
+  element.style.setProperty('display', 'none', 'important');
+};
+
+const blur = style({ filter: 'blur(5px)', pointerEvents: 'none' });
+const unblur = style({ filter: 'none', pointerEvents: null });
+
+// Run once, then batch added-node mutations into one animation frame.
+const run = (callback, { root = document.documentElement, timeout = 0 } = {}) => {
+  let frame = null;
+  let deadline = null;
+  let stopped = false;
+
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    observer.disconnect();
+
+    if (frame !== null) cancelAnimationFrame(frame);
+    if (deadline !== null) clearTimeout(deadline);
+  };
+
+  const execute = () => {
+    frame = null;
+    if (!stopped && callback() === true) stop();
+  };
+
+  const schedule = () => {
+    if (!stopped && frame === null) frame = requestAnimationFrame(execute);
+  };
+
+  const observer = new MutationObserver(schedule);
+  observer.observe(root, { childList: true, subtree: true });
+  schedule();
+
+  if (timeout > 0) deadline = setTimeout(stop, timeout);
+  return stop;
+};
+
+const waitIdle = ({ quietMs = 300, timeout = 10000, root = document.documentElement } = {}) => {
+  return new Promise((resolve, reject) => {
+    let quietTimer = null;
+    let deadline = null;
+    let settled = false;
+
     const cleanup = () => {
-      obs.disconnect();
-      clearTimeout(timer);
-      clearTimeout(deadline);
+      observer.disconnect();
+      clearTimeout(quietTimer);
+      if (deadline !== null) clearTimeout(deadline);
     };
-    obs.observe(document, { childList: true, subtree: true, attributes: true });
-    timer = setTimeout(done, quietMs);
-    const deadline = setTimeout(fail, timeout);
+
+    const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      callback(value);
+    };
+
+    const scheduleIdle = () => {
+      clearTimeout(quietTimer);
+      quietTimer = setTimeout(() => finish(resolve), quietMs);
+    };
+
+    const observer = new MutationObserver(scheduleIdle);
+    observer.observe(root, { childList: true, subtree: true });
+    scheduleIdle();
+
+    if (timeout > 0) {
+      deadline = setTimeout(
+        () => finish(reject, new Error('Timeout waiting for DOM idle')),
+        timeout,
+      );
+    }
   });
 };
 
-export default { parent, style, hide, run, waitIdle, blur, unblur };
+export default { each, parent, style, hide, run, waitIdle, blur, unblur };
 ```
 
 ## Habr - Clean Reader Mode
@@ -78,31 +148,63 @@ Removes sidebar, banners, and expands content to full width. Uses the `bs` libra
 // @run-at      document-start
 // ==/BareScript==
 
-import { parent, style, hide, run, waitIdle, blur, unblur } from 'bs';
+import { each, parent, style, hide, run, waitIdle, blur, unblur } from 'bs';
 
-console.log('Hello from userscript!');
-
+// Prevent the original layout from flashing during initial cleanup.
 blur(document.body);
-waitIdle().finally(() => unblur(document.body));
+waitIdle().then(
+  () => unblur(document.body),
+  () => unblur(document.body),
+);
 
-console.log(`[ run ]`);
+const hiddenSelectors = [
+  // Global advertising.
+  '.header-banner-wrapper',
+  '.banner-slider',
+
+  // Sidebar and feed advertising.
+  '.tm-page__sidebar',
+  '.tm-article-feed-blocks',
+  '.lead > .cover',
+
+  // Article-page clutter.
+  '.tm-page__header',
+  '.tm-header__feature',
+  '.digest-subscription',
+  '.sponsor-block',
+  '.tm-project-block--vacancies',
+  '.tm-project-block--courses',
+
+  // Daily Habr and interstitial feed blocks.
+  '.tm-pack-preview',
+  '.tm-pack-preview-card',
+  '.tm-articles-list__after-article',
+
+  // Footer and bottom advertising carousel.
+  '.tm-footer-menu',
+  '.tm-footer',
+  '.tm-layout__wrapper > .container-wrapper',
+].join(',');
+
 run(() => {
-  document.querySelectorAll('.header-banner-wrapper').forEach(hide);
-  document.querySelectorAll('.tm-page__sidebar').forEach(hide);
-  document.querySelectorAll('.lead > .cover').forEach(hide);
-  document.querySelectorAll('.tm-article-feed-blocks').forEach(hide);
-  document.querySelectorAll('.banner-slider').forEach(hide);
-  document.querySelectorAll('.tm-page__main').forEach(style({ 'max-width': 'none' }));
+  each(hiddenSelectors, hide);
 
-  // story
-  document.querySelectorAll('.tm-page__header').forEach(hide);
-  document.querySelectorAll('.tm-stories').forEach(parent(3, hide));
-  document.querySelectorAll('.tm-article-presenter').forEach(style({ 'max-width': 'none' }));
-  document.querySelectorAll('.tm-header__feature').forEach(hide);
-  document.querySelectorAll('.digest-subscription').forEach(hide);
-  document.querySelectorAll('.sponsor-block').forEach(hide);
-  document.querySelectorAll('.tm-promo-block__content-wrapper').forEach(parent(3, hide));
-  document.querySelectorAll('.tm-project-block--vacancies').forEach(hide);
-  document.querySelectorAll('.tm-project-block--courses').forEach(hide);
+  // Use the width freed by the removed sidebar.
+  each('.tm-page__main', style({ maxWidth: 'none' }));
+  each('.tm-article-presenter', style({ maxWidth: 'none' }));
+
+  // Remove composite blocks through their stable inner selectors.
+  each('.tm-stories', parent(3, hide));
+  each('.tm-promo-block__content-wrapper', parent(3, hide));
+
+  // Remove recommendations while preserving the author and comments.
+  each('.similar-and-daily__tab-view', parent(2, hide));
+
+  // Intentionally preserved:
+  // - .tm-header: navigation
+  // - .tm-article-blocks__comments: comments
+  // - .article-author: author information
+  // - .article-sticky-panel: rating, bookmarks, and sharing
+  // - .tm-article-presenter__meta: tags and hubs
 });
 ```

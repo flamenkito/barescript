@@ -1,7 +1,7 @@
 import { StorageData, UserScript, DEFAULT_STORAGE } from '@/types/userscript';
 
 export async function getStorage(): Promise<StorageData> {
-  const data = await chrome.storage.local.get(['scripts', 'enabled']);
+  const data = await chrome.storage.local.get<Partial<StorageData>>(['scripts', 'enabled']);
   return {
     scripts: data.scripts ?? DEFAULT_STORAGE.scripts,
     enabled: data.enabled ?? DEFAULT_STORAGE.enabled,

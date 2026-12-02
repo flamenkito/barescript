@@ -1,6 +1,7 @@
 import { getAllScripts, isExtensionEnabled, getLibraries } from '@/utils/storage';
 import { urlMatchesAnyPattern } from '@/utils/matcher';
 import type { UserScript } from '@/types/userscript';
+import { executeUserScript, INJECTION_ERROR_PREFIX } from '@/utils/injection';
 
 // Register document-start scripts on startup
 registerDocumentStartScripts();
@@ -171,20 +172,28 @@ async function injectScript(
     const cleanCode = transformLibraryImports(script.code, libraryMap);
     const wrappedCode = `
       (function() {
-        console.log('[userscript:${script.name}] loaded');
+        console.log(${JSON.stringify(`[userscript:${script.name}] loaded`)});
         ${cleanCode}
       })();
     `;
 
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      func: (code: string) => new Function(code)(),
-      args: [wrappedCode],
-      world: 'MAIN',
-    });
+    await executeUserScript(tabId, wrappedCode);
+    await chrome.storage.local.remove(`${INJECTION_ERROR_PREFIX}${script.id}`);
   } catch (error) {
-    console.error(`[userscript:${script.name}] injection failed:`, error);
+    await reportInjectionError(script.id, script.name, error);
   }
+}
+
+async function reportInjectionError(scriptId: string, scriptName: string, error: unknown): Promise<void> {
+  console.error(`[userscript:${scriptName}] injection failed:`, error);
+  await chrome.storage.local.set({
+    [`${INJECTION_ERROR_PREFIX}${scriptId}`]: {
+      scriptId,
+      scriptName,
+      message: String(error),
+      timestamp: Date.now(),
+    },
+  });
 }
 
 // Handle messages from content script and popup
@@ -206,25 +215,23 @@ async function injectDocumentStartScripts(tabId: number, url: string): Promise<v
   const enabled = await isExtensionEnabled();
   if (!enabled) return;
 
-  const { _documentStartScripts: scripts } = await chrome.storage.local.get('_documentStartScripts');
+  const { _documentStartScripts: scripts } = await chrome.storage.local.get<{
+    _documentStartScripts?: Pick<UserScript, 'id' | 'name' | 'matches' | 'code'>[];
+  }>('_documentStartScripts');
   if (!scripts || scripts.length === 0) return;
 
   for (const script of scripts) {
     if (urlMatchesAnyPattern(url, script.matches)) {
       const wrappedCode = `(function() {
-        console.log('[userscript:${script.name}] loaded');
+        console.log(${JSON.stringify(`[userscript:${script.name}] loaded`)});
         ${script.code}
       })();`;
 
       try {
-        await chrome.scripting.executeScript({
-          target: { tabId },
-          func: (code: string) => new Function(code)(),
-          args: [wrappedCode],
-          world: 'MAIN',
-        });
+        await executeUserScript(tabId, wrappedCode);
+        await chrome.storage.local.remove(`${INJECTION_ERROR_PREFIX}${script.id}`);
       } catch (e) {
-        console.error(`[userscript:${script.name}] injection failed:`, e);
+        await reportInjectionError(script.id, script.name, e);
       }
     }
   }

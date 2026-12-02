@@ -16,6 +16,12 @@ A minimal alternative to Tampermonkey for running custom scripts on any website.
 
 ## Building
 
+Chrome 135 or newer is required. Run unit tests with Node.js 22.18 or newer:
+
+```bash
+npm test
+```
+
 ```bash
 # Install dependencies
 npm install
@@ -34,6 +40,16 @@ The built extension will be in the `dist/` directory.
 4. Click **Load unpacked**
 5. Select the `dist/` folder from this project
 6. The extension icon should appear in your toolbar
+
+On Chrome 138 or newer, open BareScript's **Details** page and enable
+**Allow User Scripts**. On Chrome 135–137, Developer mode enables this API.
+Reload target pages after enabling it.
+
+BareScript uses `chrome.userScripts` to inject source directly, avoiding
+page-world `eval` and `Function` sinks that sites such as YouTube reject under
+Trusted Types enforcement. Scripts still run in the page's `MAIN` world.
+The dashboard displays API-access problems and the latest injection error for
+each script; a successful injection clears that script's error.
 
 ## Creating a Userscript
 
@@ -131,7 +147,8 @@ BareScript requires the following Chrome extension permissions:
 | Permission | Why It's Needed |
 |------------|-----------------|
 | `storage` | Save your userscripts and settings locally |
-| `scripting` | Inject userscripts into web pages |
+| `scripting` | Remove legacy content-script registrations |
+| `userScripts` | Inject user-provided source into matching pages |
 | `tabs` | Detect page navigation to trigger script injection |
 | `webNavigation` | Detect SPA navigation (pushState/replaceState) to re-run scripts |
 | `host_permissions: *://*/*` | Allow scripts to run on any HTTP/HTTPS URL matching your `@match` patterns |
