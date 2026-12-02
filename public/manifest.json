@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "minimum_chrome_version": "135",
   "name": "BareScript",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Lightweight userscript manager",
   "homepage_url": "https://barescript.org",
   "permissions": [
